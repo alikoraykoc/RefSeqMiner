@@ -39,6 +39,41 @@ REFSEQ_PREFIXES = (
     "NM_", "NR_", "XM_", "XR_", "NC_", "NG_", "NW_", "NT_", "NZ_", "AP_", "AC_"
 )
 
+GENE_ALIASES = {
+    "H3": ["histone H3", "histone 3",],
+    "H2B": ["histone H2B", "histone 2B",],
+    "COI": ["COI", "CO1", "cox1", "cytochrome c oxidase subunit I", "cytochrome oxidase subunit I",],
+    "COII": ["COII", "CO2", "cox2", "cytochrome c oxidase subunit II", "cytochrome oxidase subunit II",],
+    "COIII": ["COIII", "CO3", "cox3", "cytochrome c oxidase subunit III", "cytochrome oxidase subunit III",],
+    "CYTB": ["CYTB", "cytb", "cob", "cytochrome b",],
+    "NAD1": ["NAD1", "ND1", "nad1"],
+    "NAD2": ["NAD2", "ND2", "nad2"],
+    "NAD3": ["NAD3", "ND3", "nad3"],
+    "NAD4": ["NAD4", "ND4", "nad4"],
+    "NAD4L": ["NAD4L", "ND4L", "nad4L"],
+    "NAD5": ["NAD5", "ND5", "nad5"],
+    "NAD6": ["NAD6", "ND6", "nad6"],
+    "ATP6": ["ATP6", "atp6", "ATP synthase subunit 6",],
+    "ATP8": ["ATP8", "atp8", "ATP synthase subunit 8",],
+    "12S": ["12S", "12S rRNA", "rrnS",],
+    "16S": ["16S", "16S rRNA", "rrnL",],
+    "18S": ["18S", "18S rRNA", "SSU", "small subunit ribosomal RNA",],
+    "28S": ["28S", "28S rRNA", "LSU", "large subunit ribosomal RNA",],
+    "tRNA-Val": ["tRNA-Val", "trnV", "transfer RNA-Val"],
+    "tRNA-Lys": ["tRNA-Lys", "trnK", "transfer RNA-Lys"],
+    "tRNA-Met": ["tRNA-Met", "trnM", "transfer RNA-Met"],
+    "tRNA-Gln": ["tRNA-Gln", "trnQ", "transfer RNA-Gln"],
+    "tRNA-Asp": ["tRNA-Asp", "trnD", "transfer RNA-Asp"],
+    "tRNA-Trp": ["tRNA-Trp", "trnW", "transfer RNA-Trp"],
+    "tRNA-Ala": ["tRNA-Ala", "trnA", "transfer RNA-Ala"],
+    "tRNA-Gly": ["tRNA-Gly", "trnG", "transfer RNA-Gly"],
+    "tRNA-Leu": ["tRNA-Leu", "trnL", "trnL1", "trnL2"],
+    "tRNA-Tyr": ["tRNA-Tyr", "trnY", "transfer RNA-Tyr"],
+    "tRNA-Arg": ["tRNA-Arg", "trnR", "transfer RNA-Arg"],
+    "tRNA-Ser": ["tRNA-Ser", "trnS", "trnS1", "trnS2"],
+    "tRNA-Cys": ["tRNA-Cys", "trnC", "transfer RNA-Cys"],
+    "tRNA-Thr": ["tRNA-Thr", "trnT", "transfer RNA-Thr"],
+}
 
 def sleep_backoff(try_idx: int):
     time.sleep(min(60, (2 ** try_idx) + (try_idx * 0.1)))
@@ -164,9 +199,17 @@ def candidate_term(taxon: str, gene: str) -> str:
             "(\"complete genome\"[Title] OR complete[Title])",
             "(refseq[filter] OR all[filter])",
         ])
+    
+    canonical_gene = next((key for key in GENE_ALIASES if key.lower() == g), gene.strip())
+    aliases = GENE_ALIASES.get(canonical_gene, [gene.strip()])
+
+    a = []
+    for alias in aliases:
+        a.append(f'"{alias}"[Gene]')
+        a.append(f'"{alias}"[Title]')
     return " AND ".join([
         f"({org_q})",
-        f"({gene}[Gene Name] OR {gene}[All Fields])",
+        f"({' OR '.join(a)})",
         "(refseq[filter] OR all[filter])",
     ])
 
@@ -177,10 +220,13 @@ def parse_gene_flags_from_gb(rec: SeqRecord, gene_name: str):
     is_cds = False
     is_rrna = False
     length = len(rec.seq) if rec and rec.seq else None
+    g = gene_name.strip().lower()
+    canonical_gene = next((key for key in GENE_ALIASES if key.lower() == g), gene_name.strip())
+    aliases = [alias.lower() for alias in GENE_ALIASES.get(canonical_gene, [gene_name.strip()])]
     for feat in getattr(rec, "features", []):
         if feat.type.lower() in {"mrna", "cds", "rrna"}:
             names = [s.lower() for k in feat.qualifiers for s in feat.qualifiers[k]]
-            if gene_name.lower() in " ".join(names):
+            if any(alias in " ".join(names) for alias in aliases):
                 if feat.type.lower() == "mrna":
                     is_mrna = True
                 elif feat.type.lower() == "cds":
@@ -193,6 +239,23 @@ def parse_gene_flags_from_gb(rec: SeqRecord, gene_name: str):
                 is_complete = True
     return is_complete, is_mrna, is_cds, is_rrna, length
 
+def verify_gene(rec: SeqRecord, gene_name: str) -> bool:
+    g = gene_name.strip().lower()
+
+    canonical_gene = next((key for key in GENE_ALIASES if key.lower() == g), gene_name.strip())
+
+    aliases = [alias.lower() for alias in GENE_ALIASES.get(canonical_gene, [gene_name.strip()])]
+
+    for feat in getattr(rec, "features", []):
+        qualifier_text = " ".join(
+            str(value)
+            for values in feat.qualifiers.values()
+            for value in values).lower()
+
+        if any(alias in qualifier_text for alias in aliases):
+            return True
+
+    return False
 
 def build_matrix(taxa: List[str], genes: List[str], email: str, fasta_dir: Optional[str], gff_dir: Optional[str], out_xlsx: str, retmax: int = 3000) -> pd.DataFrame:
     Entrez.email = email
@@ -211,6 +274,8 @@ def build_matrix(taxa: List[str], genes: List[str], email: str, fasta_dir: Optio
                 upd_date = upd.split()[0] if isinstance(upd, str) else None
                 rec = efetch_gb(acc)
                 if rec is None:
+                    continue
+                if not verify_gene(rec, gene):
                     continue
                 flags = parse_gene_flags_from_gb(rec, gene)
                 score = accession_score(acc, flags[-1], *flags[:-1], upd_date)
